@@ -1,6 +1,5 @@
 import pandas as pd
 import pyodbc
-import time
 
 CONNECTION_STRING = "Driver={SQL Server};Server=primno4;Database=Robbyson;Trusted_Connection=yes;"
 
@@ -157,6 +156,13 @@ select distinct
     b.segmento
 from #base a
 inner join #hominum b on a.chave_externa = b.matricula
+where not exists (
+    select 1
+    from robbyson.dbo.robbyon c
+    where a.chave_externa = c.chave_externa
+    and c.indicador = @ID
+    and c.terminado = 0
+)
 
 drop table #hominum;
 drop table #matriculas;
@@ -183,32 +189,62 @@ def insert_db(query, conn):
         conn.commit()
 
 def main():
-    df = pd.read_excel("insert_robby_on.xlsx", 
+    dfs = pd.read_excel("insert_robby_on.xlsx", 
     dtype={
         "ambientes": str,
         "sites": str,
         "produtos": str,
         "segmentos": str
-    })
-    
+    },
+    sheet_name=["produtos", "segmentos"])
+
+    df_produtos = dfs["produtos"]
+    df_segmentos = dfs["segmentos"]
+
     conn = pyodbc.connect(CONNECTION_STRING)
 
     try:
-        for _, row in df.iterrows():
-            string_extra = ""
-            if not pd.isna(row["ambientes"]):
-                string_extra += f"and consultor_autonomo in ({row["ambientes"]})"
-            if not pd.isna(row["sites"]):
-                string_extra += normalize_values("a.site", row["sites"])
-            if not pd.isna(row["produtos"]):
-                string_extra += normalize_values("produto", row["produtos"])
-            if not pd.isna(row["segmentos"]):
-                string_extra += normalize_values("segmento", row["segmentos"])
+        if not df_produtos.empty:
+            for _, row in df_produtos.iterrows():
 
-            query_final = mount_query(row["indicador"], string_extra)
-            insert_db(query_final, conn)
-            print(f"Inserted for indicador {row['indicador']}\nValues: {string_extra}")
-            time.sleep(2)
+                if not row["indicador"] or pd.isna(row["indicador"]):
+                    continue
+
+                string_extra = ""
+                if not pd.isna(row["ambientes"]):
+                    string_extra += f" and consultor_autonomo in ({row["ambientes"]})"
+                if not pd.isna(row["sites"]):
+                    string_extra += normalize_values("a.site", row["sites"])
+                if not pd.isna(row["produtos"]):
+                    string_extra += f" and a.atributo like '%{row['produtos']}%'"
+
+                query_final = mount_query(row["indicador"], string_extra)
+                insert_db(query_final, conn)
+                print(f"Inserted for indicador {row['indicador']}\nValues: {string_extra}")
+                
+        if not df_segmentos.empty:
+            df_segmentos_agrupado = (
+                df_segmentos
+                .dropna(subset=["indicador", "segmentos"])
+                .groupby(["produtos", "indicador", "ambientes", "sites"], dropna=False)["segmentos"]
+                .apply(lambda x: ",".join(x.dropna().unique()))
+                .reset_index()
+            )
+
+            for _, row in df_segmentos_agrupado.iterrows():
+                string_extra = ""
+                if not pd.isna(row["ambientes"]):
+                    string_extra += f" and consultor_autonomo in ({row['ambientes']})"
+                if not pd.isna(row["sites"]):
+                    string_extra += normalize_values("a.site", row["sites"])
+                if not pd.isna(row["produtos"]):
+                    string_extra += f" and a.atributo like '%{row['produtos']}%'"
+                if not pd.isna(row["segmentos"]):
+                    string_extra += normalize_values("a.atributo", row["segmentos"])
+
+                query_final = mount_query(row["indicador"], string_extra)
+                insert_db(query_final, conn)
+                print(f"Inserted for indicador {row['indicador']}\nValues: {string_extra}")
     finally:
         conn.close()
 
